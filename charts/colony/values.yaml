@@ -362,21 +362,32 @@ fluxcd:
 # Setup job configuration (Frame setup plan: migrate + bootstrap + permissions + …)
 migration:
   enabled: false
-  # argv "setup" with no task list runs every registered step in registration order.
-  # Prefer this over legacy ["migrate"] (DO_MIGRATION well-known subset only).
-  args: ["setup"]
+  # Frame setup steps to run (argv). "setup migrate" runs only the schema migration, which needs nothing but the
+  # database, so it is safe as a pre-install hook. ["setup"] runs every registered step (permissions registration,
+  # bootstrap, ...): those call other services (tenancy, the OAuth signer) and, as a pre-install hook, deadlock when
+  # the release is that service itself (tenancy registering with itself, authentication signing with its own
+  # signer). Run such steps with hook.enabled=false or as a separate Job. Legacy ["migrate"] is NOT migrate-only: it
+  # runs every registered well-known step (migrate, bootstrap, permissions, verify).
+  args: ["setup", "migrate"]
+  # true injects DO_SETUP=true (setup mode regardless of argv; with argv not starting with "setup", every step runs).
+  doSetup: false
   env: []
-  # The Job is a Helm pre-install/pre-upgrade hook: Helm (and Flux helm-controller) waits for it to complete before
-  # applying the Deployment, within the release timeout (keep activeDeadlineSeconds below it). A failed migration
-  # fails the install/upgrade and the Deployment is left untouched.
   hook:
+    # true: Helm pre-install/pre-upgrade hook; Helm (and Flux helm-controller) waits for it to complete before
+    # applying the Deployment, and a failed migration leaves the Deployment untouched.
+    # false: ordinary release resource applied together with the Deployment (pre-2.0.4 behaviour).
+    enabled: true
+    # The release timeout the hook runs under, in seconds (helm --timeout / HelmRelease spec.timeout; Helm and Flux
+    # default 300). activeDeadlineSeconds must be below it, otherwise the hook is killed mid-run.
+    timeoutSeconds: 300
     # Must stay above -10 (the first-install ServiceAccount hook).
     weight: "0"
     # before-hook-creation keeps the latest run (succeeded or failed) for inspection until the next install/upgrade.
     deletePolicy: before-hook-creation
   ttlSecondsAfterFinished: 300
   backoffLimit: 3
-  activeDeadlineSeconds: 600
+  # Whole Job (all retries); below hook.timeoutSeconds.
+  activeDeadlineSeconds: 240
   resources:
     requests:
       memory: "128Mi"

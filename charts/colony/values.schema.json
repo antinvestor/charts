@@ -571,10 +571,24 @@
             "type": "string"
           }
         },
+        "doSetup": {
+          "type": "boolean"
+        },
+        "activeDeadlineSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
         "hook": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 1
+            },
             "weight": {
               "type": ["string", "integer"],
               "pattern": "^-?[0-9]+$"

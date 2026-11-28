@@ -35,6 +35,7 @@ common=(
   --set authorization.mode=enforced
   --set fluxcd.enabled=false --set gateway.enabled=false --set externalDNS.enabled=false
   --set autoscaling.enabled=false --set podDisruptionBudget.enabled=false --set networkPolicy.enabled=false
+  --set migration.activeDeadlineSeconds=240
   --timeout 5m
 )
 
@@ -67,6 +68,19 @@ if [ -n "$previous_chart" ]; then
   $helm uninstall "$rel" --namespace "$ns" --wait
   kubectl -n "$ns" delete job,sa --all --wait >/dev/null
 fi
+
+echo "== first install refuses a pre-existing ServiceAccount the release does not own"
+kubectl -n "$ns" create serviceaccount "$rel" >/dev/null
+foreign_uid=$(kubectl -n "$ns" get sa "$rel" -o jsonpath='{.metadata.uid}')
+if out=$($helm install "$rel" "$chart_dir" "${common[@]}" --set image.tag=1.36.1 "${migrate_ok[@]}" 2>&1); then
+  fail "install succeeded over a foreign ServiceAccount"
+fi
+grep -q "not owned by release" <<<"$out" || fail "unexpected install error: $out"
+[ "$(kubectl -n "$ns" get sa "$rel" -o jsonpath='{.metadata.uid}')" = "$foreign_uid" ] \
+  || fail "foreign ServiceAccount was deleted/recreated"
+echo "ok: foreign ServiceAccount left untouched, install refused"
+$helm uninstall "$rel" --namespace "$ns" >/dev/null 2>&1 || true
+kubectl -n "$ns" delete sa "$rel" --wait >/dev/null
 
 echo "== first install"
 $helm install "$rel" "$chart_dir" "${common[@]}" --set image.tag=1.36.1 "${migrate_ok[@]}"

@@ -262,40 +262,73 @@ externalDNS:
 
 ### Migration Job
 
+Defaults (see `values.yaml`):
+
 ```yaml
 migration:
-  enabled: true
-  args: ["setup"]
+  enabled: false
+  args: ["setup", "migrate"]   # Frame setup steps: schema migration only
+  doSetup: false               # true injects DO_SETUP=true
   env: []
+  hook:
+    enabled: true              # Helm pre-install/pre-upgrade hook
+    timeoutSeconds: 300        # the release timeout the hook runs under
+    weight: "0"                # must stay above -10
+    deletePolicy: before-hook-creation
   ttlSecondsAfterFinished: 300
-  backoffLimit: 2
-  activeDeadlineSeconds: 1800
-  resources:
-    requests:
-      memory: "128Mi"
-      cpu: "100m"
-    limits:
-      memory: "512Mi"
-      cpu: "500m"
+  backoffLimit: 3
+  activeDeadlineSeconds: 240   # whole Job, all retries; must be < hook.timeoutSeconds
 ```
 
-Runs as a Helm `pre-install,pre-upgrade` hook (`helm.sh/hook`). Helm, and Flux helm-controller (which runs the
-Helm SDK), waits for the Job to complete before it applies the Deployment, so new pods never serve against an
-unmigrated schema. A failed migration fails the install/upgrade and leaves the running Deployment untouched.
+**Ordering.** With `hook.enabled: true` (default) the Job is a Helm `pre-install,pre-upgrade` hook (`helm.sh/hook`).
+Helm, and Flux helm-controller (which runs the Helm SDK), waits for it to complete before it applies the
+Deployment, so new pods never serve against an unmigrated schema. A failed migration fails the install/upgrade and
+leaves the running Deployment untouched. With `hook.enabled: false` the Job is an ordinary release resource named
+`<release>-migration-<revision>`, applied together with the Deployment (the pre-2.0.4 behaviour).
 
-- **Name:** `<release>-migration` (stable). The default `hook-delete-policy: before-hook-creation` keeps the latest
-  run, succeeded or failed, until the next install/upgrade replaces it (`migration.hook.deletePolicy`).
-- **Timeout:** the hook runs within the release timeout (`helm --timeout`, HelmRelease `spec.timeout`); keep
-  `migration.activeDeadlineSeconds` below it.
-- **Prerequisites:** hooks run before any release resource exists, so everything the Job references (Secrets,
-  ConfigMaps in `env`/`envFrom`, volumes) must exist before the release is applied. The only one the chart creates
-  is the ServiceAccount: on a first install with the migration enabled it is rendered as a `pre-install` hook
-  (weight -10, before the Job) carrying Helm's ownership metadata, and the first upgrade adopts it as an ordinary
-  release resource. `migration.hook.weight` must stay above -10.
-- **Flux:** do not set `spec.install.disableHooks` / `spec.upgrade.disableHooks`. Post-renderer patches that target
-  the Job need hooks to be post-rendered: the helm-controller default (`spec.postRenderStrategy: combined`, Helm 4);
-  set it explicitly if the `UseHelm3Defaults` feature gate is enabled. With hooks, drift detection does not touch the
-  Job, so `ttlSecondsAfterFinished` no longer causes a re-run.
+**Migrate vs setup.** `args` selects Frame setup steps. Only the schema migration is safe in a pre-install hook: it
+needs nothing but the database. Other steps call services: permission registration needs tenancy and an OAuth token
+(for `private_key_jwt`, the signer), bootstrap may call other APIs. As a pre-install hook those deadlock when the
+release *is* that service (tenancy registering with itself; authentication signing with its own signer) and fail
+whenever a dependency is not up yet. So:
+
+| args | runs | as a hook |
+|------|------|-----------|
+| `["setup", "migrate"]` (default) | migrate only | safe |
+| `["setup", "migrate", "bootstrap"]` | listed steps in order | only if those steps' dependencies already run |
+| `["setup"]` or `doSetup: true` | every registered step | only for services whose dependencies are other, running releases |
+| `["migrate"]` (legacy) | every registered well-known step (migrate, bootstrap, permissions, verify) — **not** migrate-only | as `["setup"]` |
+
+Run the other steps in a separate Job (e.g. a Flux Kustomization that depends on the release) or set
+`hook.enabled: false` for that release. `doSetup: true` forces setup mode; with argv not starting with `setup` every
+registered step runs.
+
+**Timeout.** The hook runs within the release timeout (`helm --timeout`, HelmRelease `spec.timeout`, both default
+5m) and is killed when it expires. Set `hook.timeoutSeconds` to that timeout; the chart refuses to render when
+`activeDeadlineSeconds >= hook.timeoutSeconds`. Example for `spec.timeout: 20m`: `hook.timeoutSeconds: 1200`,
+`activeDeadlineSeconds: 900`.
+
+**Name and cleanup.** The hook Job is `<release>-migration` (stable). `before-hook-creation` keeps the latest run,
+succeeded or failed, until the next install/upgrade replaces it. Helm does not delete hook resources on uninstall:
+after `helm uninstall` remove it with `kubectl delete job <release>-migration` (or rely on
+`ttlSecondsAfterFinished`).
+
+**Prerequisites and the ServiceAccount.** Hooks run before any release resource exists, so everything the Job
+references (Secrets, ConfigMaps in `env`/`envFrom`, volumes) must exist before the release is applied. The only one
+the chart creates is the ServiceAccount: on a first install it is rendered as a `pre-install` hook (weight -10,
+before the Job) with Helm's ownership metadata, and the first upgrade adopts it as an ordinary release resource. If
+a ServiceAccount with that name already exists and is not owned by this release, the install is refused (the hook
+would delete and re-create it); set `serviceAccount.create: false` and `serviceAccount.name` to use it. A release
+uninstalled before its first upgrade leaves that ServiceAccount behind; delete it by hand.
+
+**Flux.** Do not set `spec.install.disableHooks` / `spec.upgrade.disableHooks`. Post-renderer patches that target
+the Job need hooks to be post-rendered: the helm-controller default (`spec.postRenderStrategy: combined`, Helm 4);
+set it explicitly if the `UseHelm3Defaults` feature gate is enabled. Hooks are not in the release manifest, so drift
+detection does not touch the Job and a TTL-deleted Job is not re-created.
+
+**Rollback.** Rolling back runs no migration (no `pre-rollback` hook): keep schema changes backward compatible.
+Rolling back to a revision rendered by chart 2.0.3 or older re-creates that revision's plain
+`<release>-migration-<revision>` Job, which then runs the old image's setup alongside the old Deployment.
 
 ### Environment Variables
 
@@ -359,7 +392,7 @@ Colony automatically sets these environment variables:
 | NetworkPolicy | `networkPolicy.enabled=true` | Network isolation |
 | FluxCD ImageRepository | `fluxcd.enabled=true` | Image monitoring |
 | FluxCD ImagePolicy | `fluxcd.enabled=true` | Image update policy |
-| Migration Job | `migration.enabled=true` | `helm.sh/hook` pre-install/pre-upgrade; completes before the Deployment rolls |
+| Migration Job | `migration.enabled=true` | `helm.sh/hook` pre-install/pre-upgrade (default); completes before the Deployment rolls |
 
 ## Design Philosophy
 

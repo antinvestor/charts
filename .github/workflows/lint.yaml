@@ -54,7 +54,10 @@ jobs:
       - name: Previous chart from main
         run: |
           mkdir -p "$RUNNER_TEMP/previous"
-          git archive "origin/${{ github.base_ref || 'main' }}" charts/colony | tar -x -C "$RUNNER_TEMP/previous"
+          # PR: the base branch; push to main: the commit before the push.
+          git archive "${PREVIOUS_REF}" charts/colony | tar -x -C "$RUNNER_TEMP/previous"
+        env:
+          PREVIOUS_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
 
       - name: Migration completes before rollout
         run: charts/colony/scripts/e2e-migration-order.sh "$RUNNER_TEMP/previous/charts/colony"

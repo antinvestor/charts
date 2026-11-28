@@ -1,15 +1,26 @@
 {{- if .Values.migration.enabled }}
 {{- /*
-Real Helm hook (Helm and Flux helm-controller run pre-install/pre-upgrade hooks to completion before applying the
-release's resources), so new pods never start against an unmigrated schema. The name is stable so the default
-before-hook-creation policy replaces the previous run while keeping the latest one for inspection. Everything the
-Job references must exist before the release is applied; the only one the chart creates itself, the ServiceAccount,
-is rendered as an earlier pre-install hook on first install (templates/serviceaccount.yaml).
+By default a real Helm hook (Helm and Flux helm-controller run pre-install/pre-upgrade hooks to completion before
+applying the release's resources), so new pods never start against an unmigrated schema. The hook name is stable so
+the default before-hook-creation policy replaces the previous run while keeping the latest one for inspection.
+Everything the Job references must exist before the release is applied; the only one the chart creates itself, the
+ServiceAccount, is rendered as an earlier pre-install hook on first install (templates/serviceaccount.yaml).
+migration.hook.enabled=false renders the Job as an ordinary release resource (per-revision name, applied together
+with the Deployment) for setup steps that need the release's own pods running.
 */}}
+{{- $hook := .Values.migration.hook | default dict }}
+{{- $hookEnabled := ne (toString $hook.enabled) "false" }}
 {{- $migrationJobName := printf "%s-migration" .Release.Name | trunc 63 | trimSuffix "-" }}
-{{- $hookWeight := .Values.migration.hook.weight | default "0" | toString }}
-{{- if le (atoi $hookWeight) -10 }}
+{{- if not $hookEnabled }}
+{{- $migrationJobName = printf "%s-migration-%d" .Release.Name .Release.Revision | trunc 63 | trimSuffix "-" }}
+{{- end }}
+{{- $hookWeight := $hook.weight | default "0" | toString }}
+{{- if and $hookEnabled (le (atoi $hookWeight) -10) }}
 {{- fail "migration.hook.weight must be greater than -10 so the first-install ServiceAccount hook is created before the migration Job" }}
+{{- end }}
+{{- $hookTimeout := $hook.timeoutSeconds | default 300 | int }}
+{{- if and $hookEnabled .Values.migration.activeDeadlineSeconds (ge (int .Values.migration.activeDeadlineSeconds) $hookTimeout) }}
+{{- fail (printf "migration.activeDeadlineSeconds (%d) must be below migration.hook.timeoutSeconds (%d): the hook runs within the release timeout (helm --timeout / HelmRelease spec.timeout, default 5m) and is killed when it expires. Set migration.hook.timeoutSeconds to your release timeout in seconds." (int .Values.migration.activeDeadlineSeconds) $hookTimeout) }}
 {{- end }}
 apiVersion: batch/v1
 kind: Job
@@ -21,10 +32,12 @@ metadata:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: migration
     {{- include "colony.labels" . | nindent 4 }}
+  {{- if $hookEnabled }}
   annotations:
     helm.sh/hook: pre-install,pre-upgrade
     helm.sh/hook-weight: {{ $hookWeight | quote }}
-    helm.sh/hook-delete-policy: {{ .Values.migration.hook.deletePolicy | default "before-hook-creation" | quote }}
+    helm.sh/hook-delete-policy: {{ $hook.deletePolicy | default "before-hook-creation" | quote }}
+  {{- end }}
 spec:
   ttlSecondsAfterFinished: {{ .Values.migration.ttlSecondsAfterFinished }}
   backoffLimit: {{ .Values.migration.backoffLimit }}
@@ -75,9 +88,11 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
-            # Frame setup plan (prefer DO_SETUP over legacy DO_MIGRATION).
+            {{- if .Values.migration.doSetup }}
+            # Frame setup mode regardless of argv; with argv other than "setup <steps>" every registered step runs.
             - name: DO_SETUP
               value: "true"
+            {{- end }}
 
             {{- if .Values.oauth2.enabled }}
             {{- $serviceAccountName := include "colony.serviceAccountName" . }}

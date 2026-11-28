@@ -85,4 +85,31 @@ if render --set migration.enabled=true --set-string migration.hook.weight=-10 >/
   fail "migration hook weight at or below the ServiceAccount hook weight was accepted"
 fi
 
+# Setup selection: by default the Job runs only the migrate step (argv "setup migrate", no DO_SETUP), so a pre-install
+# hook never depends on a running service (permission registration, signer, tenancy registering with itself).
+assert_eq "default args (migrate step only)" "$(field "$install" Job '.spec.template.spec.containers[0].args | join(" ")')" "setup migrate"
+assert_eq "DO_SETUP not injected by default" \
+  "$(field "$install" Job '.spec.template.spec.containers[0].env | map(select(.name == "DO_SETUP")) | length')" "0"
+do_setup=$(render --set migration.enabled=true --set migration.doSetup=true)
+assert_eq "doSetup=true injects DO_SETUP" \
+  "$(field "$do_setup" Job '.spec.template.spec.containers[0].env[] | select(.name == "DO_SETUP") | .value')" "true"
+
+# The deadline must fit in the release timeout the hook runs under (Flux/Helm default 5m).
+assert_eq "default deadline below default hook timeout" \
+  "$(field "$install" Job '.spec.activeDeadlineSeconds < 300')" "true"
+if render --set migration.enabled=true --set migration.activeDeadlineSeconds=900 >/dev/null 2>&1; then
+  fail "activeDeadlineSeconds above the declared hook timeout was accepted"
+fi
+long=$(render --set migration.enabled=true --set migration.activeDeadlineSeconds=900 --set migration.hook.timeoutSeconds=1200)
+assert_eq "deadline accepted below a declared longer timeout" "$(field "$long" Job '.spec.activeDeadlineSeconds')" "900"
+
+# hook.enabled=false: the Job is an ordinary release resource as before (per-revision name), the SA is never a hook,
+# and the deadline is not tied to the hook timeout.
+plain=$(render --set migration.enabled=true --set migration.hook.enabled=false --set migration.activeDeadlineSeconds=900)
+assert_eq "plain Job is not a hook" "$(field "$plain" Job '.metadata.annotations."helm.sh/hook" // "none"')" "none"
+assert_eq "plain Job name per revision" "$(field "$plain" Job '.metadata.name')" "hook-smoke-migration-1"
+assert_eq "plain install SA is not a hook" \
+  "$(field "$plain" ServiceAccount '.metadata.annotations."helm.sh/hook" // "none"')" "none"
+if grep -Fq 'helm.toolkit.fluxcd.io/hook' <<<"$plain"; then fail "plain Job carries Flux hook annotations"; fi
+
 echo "colony migration hook contract smoke test passed"
