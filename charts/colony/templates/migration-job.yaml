@@ -1,5 +1,16 @@
 {{- if .Values.migration.enabled }}
-{{- $migrationJobName := printf "%s-migration-%d" .Release.Name .Release.Revision | trunc 63 | trimSuffix "-" }}
+{{- /*
+Real Helm hook (Helm and Flux helm-controller run pre-install/pre-upgrade hooks to completion before applying the
+release's resources), so new pods never start against an unmigrated schema. The name is stable so the default
+before-hook-creation policy replaces the previous run while keeping the latest one for inspection. Everything the
+Job references must exist before the release is applied; the only one the chart creates itself, the ServiceAccount,
+is rendered as an earlier pre-install hook on first install (templates/serviceaccount.yaml).
+*/}}
+{{- $migrationJobName := printf "%s-migration" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $hookWeight := .Values.migration.hook.weight | default "0" | toString }}
+{{- if le (atoi $hookWeight) -10 }}
+{{- fail "migration.hook.weight must be greater than -10 so the first-install ServiceAccount hook is created before the migration Job" }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -11,9 +22,9 @@ metadata:
     app.kubernetes.io/component: migration
     {{- include "colony.labels" . | nindent 4 }}
   annotations:
-    helm.toolkit.fluxcd.io/hook: pre-install,pre-upgrade
-    helm.toolkit.fluxcd.io/hook-delete-policy: before-hook-creation,hook-succeeded,hook-failed
-    helm.toolkit.fluxcd.io/hook-weight: "1"
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: {{ $hookWeight | quote }}
+    helm.sh/hook-delete-policy: {{ .Values.migration.hook.deletePolicy | default "before-hook-creation" | quote }}
 spec:
   ttlSecondsAfterFinished: {{ .Values.migration.ttlSecondsAfterFinished }}
   backoffLimit: {{ .Values.migration.backoffLimit }}

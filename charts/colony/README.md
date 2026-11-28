@@ -279,7 +279,23 @@ migration:
       cpu: "500m"
 ```
 
-Runs as a pre-install/pre-upgrade Helm hook.
+Runs as a Helm `pre-install,pre-upgrade` hook (`helm.sh/hook`). Helm, and Flux helm-controller (which runs the
+Helm SDK), waits for the Job to complete before it applies the Deployment, so new pods never serve against an
+unmigrated schema. A failed migration fails the install/upgrade and leaves the running Deployment untouched.
+
+- **Name:** `<release>-migration` (stable). The default `hook-delete-policy: before-hook-creation` keeps the latest
+  run, succeeded or failed, until the next install/upgrade replaces it (`migration.hook.deletePolicy`).
+- **Timeout:** the hook runs within the release timeout (`helm --timeout`, HelmRelease `spec.timeout`); keep
+  `migration.activeDeadlineSeconds` below it.
+- **Prerequisites:** hooks run before any release resource exists, so everything the Job references (Secrets,
+  ConfigMaps in `env`/`envFrom`, volumes) must exist before the release is applied. The only one the chart creates
+  is the ServiceAccount: on a first install with the migration enabled it is rendered as a `pre-install` hook
+  (weight -10, before the Job) carrying Helm's ownership metadata, and the first upgrade adopts it as an ordinary
+  release resource. `migration.hook.weight` must stay above -10.
+- **Flux:** do not set `spec.install.disableHooks` / `spec.upgrade.disableHooks`. Post-renderer patches that target
+  the Job need hooks to be post-rendered: the helm-controller default (`spec.postRenderStrategy: combined`, Helm 4);
+  set it explicitly if the `UseHelm3Defaults` feature gate is enabled. With hooks, drift detection does not touch the
+  Job, so `ttlSecondsAfterFinished` no longer causes a re-run.
 
 ### Environment Variables
 
@@ -343,7 +359,7 @@ Colony automatically sets these environment variables:
 | NetworkPolicy | `networkPolicy.enabled=true` | Network isolation |
 | FluxCD ImageRepository | `fluxcd.enabled=true` | Image monitoring |
 | FluxCD ImagePolicy | `fluxcd.enabled=true` | Image update policy |
-| Migration Job | `migration.enabled=true` | Pre-install/upgrade hook |
+| Migration Job | `migration.enabled=true` | `helm.sh/hook` pre-install/pre-upgrade; completes before the Deployment rolls |
 
 ## Design Philosophy
 

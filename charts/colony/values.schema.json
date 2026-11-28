@@ -570,6 +570,20 @@
           "items": {
             "type": "string"
           }
+        },
+        "hook": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "weight": {
+              "type": ["string", "integer"],
+              "pattern": "^-?[0-9]+$"
+            },
+            "deletePolicy": {
+              "type": "string",
+              "pattern": "^(before-hook-creation|hook-succeeded|hook-failed)(,(before-hook-creation|hook-succeeded|hook-failed))*$"
+            }
+          }
         }
       }
     },

@@ -25,3 +25,36 @@ jobs:
 
       - name: Test authentication contract
         run: charts/colony/scripts/smoke-auth-contract.sh
+
+      - name: Test migration hook contract
+        run: charts/colony/scripts/smoke-migration-hook.sh
+
+  migration-order:
+    # The migration Job must finish before the Deployment is created or rolled, on Helm 3 and Helm 4 (the SDK of
+    # Flux helm-controller v1.5+), including the upgrade from the previous chart on main.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        helm: [v3.22.1, v4.3.1]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: ${{ matrix.helm }}
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.12.0
+
+      - name: Previous chart from main
+        run: |
+          mkdir -p "$RUNNER_TEMP/previous"
+          git archive "origin/${{ github.base_ref || 'main' }}" charts/colony | tar -x -C "$RUNNER_TEMP/previous"
+
+      - name: Migration completes before rollout
+        run: charts/colony/scripts/e2e-migration-order.sh "$RUNNER_TEMP/previous/charts/colony"

@@ -366,6 +366,14 @@ migration:
   # Prefer this over legacy ["migrate"] (DO_MIGRATION well-known subset only).
   args: ["setup"]
   env: []
+  # The Job is a Helm pre-install/pre-upgrade hook: Helm (and Flux helm-controller) waits for it to complete before
+  # applying the Deployment, within the release timeout (keep activeDeadlineSeconds below it). A failed migration
+  # fails the install/upgrade and the Deployment is left untouched.
+  hook:
+    # Must stay above -10 (the first-install ServiceAccount hook).
+    weight: "0"
+    # before-hook-creation keeps the latest run (succeeded or failed) for inspection until the next install/upgrade.
+    deletePolicy: before-hook-creation
   ttlSecondsAfterFinished: 300
   backoffLimit: 3
   activeDeadlineSeconds: 600
