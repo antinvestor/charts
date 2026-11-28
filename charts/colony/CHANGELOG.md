@@ -1,6 +1,35 @@
 # Colony Helm Chart Changelog
 
-## Unreleased
+## Version 2.1.0 - Migrations complete before new pods (2026-11-28)
+
+### Fixed
+- The migration Job carried `helm.toolkit.fluxcd.io/hook*` annotations, which neither Helm nor Flux reads, so it
+  was an ordinary release resource: the Job and the Deployment were applied together and new pods served before
+  migrations finished. It is now a real Helm hook (`helm.sh/hook: pre-install,pre-upgrade`, weight `0`,
+  delete policy `before-hook-creation`); Helm and Flux helm-controller wait for it before applying the Deployment,
+  and a failed migration leaves the running Deployment untouched.
+- First install: the release ServiceAccount the Job runs as is rendered as an earlier `pre-install` hook with Helm
+  ownership metadata, then adopted into the release by the first upgrade. A same-named ServiceAccount not owned by
+  the release makes the install fail instead of being deleted and re-created.
+
+### Changed (review before upgrading)
+- `DO_SETUP=true` is no longer injected; `migration.doSetup: true` restores it.
+- Default `migration.args` is `["setup", "migrate"]` (migrate only; was `["setup"]`, every step).
+- Default `migration.activeDeadlineSeconds` is 240 (was 600). New `migration.hook.timeoutSeconds` (default 300):
+  rendering fails when `activeDeadlineSeconds >= hook.timeoutSeconds`. Releases with a longer deadline must set
+  `hook.timeoutSeconds` to their release timeout (e.g. 1200 for `spec.timeout: 20m`).
+- New `migration.hook.enabled` (default true); `false` keeps the pre-2.1.0 plain Job `<release>-migration-<revision>`.
+- Hook Job name is stable: `<release>-migration`.
+- New `migration.hook.weight` and `migration.hook.deletePolicy`.
+
+### Consumer notes
+- Steps that call other services (permissions, bootstrap) can deadlock as a pre-install hook when the release is
+  that service; see README "Migrate vs setup".
+- Everything the Job references must exist before the release is applied.
+- Flux: keep hooks enabled; post-renderer patches on the Job need `spec.postRenderStrategy: combined` (default).
+- Rollback to a 2.0.3-rendered revision re-creates its plain migration Job.
+
+## Version 2.0.3 - Path-form OAuth resource audiences (2026-07-27)
 
 ### Changed
 - OAuth resource audiences are path-form again: `audienceBaseURL` + `resourcePath`
