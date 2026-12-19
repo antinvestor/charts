@@ -552,7 +552,7 @@ See [CHANGELOG.md](CHANGELOG.md) for version history and migration guides.
 
 ## License
 
-Copyright © Antinvestor Team
+Copyright © Antinvestor Team. Licensed under the [Apache License 2.0](../../LICENSE).
 
 ## Support
 
