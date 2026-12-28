@@ -8,10 +8,8 @@ on:
     types: [labeled]
 jobs:
   auto-merge:
-    # Dependabot adds several labels at once; only the auto-merge label matters.
-    if: github.event_name != 'pull_request' || github.event.label.name == 'auto-merge'
     permissions:
-      actions: read
+      actions: write
       checks: read
       contents: write
       pull-requests: write
